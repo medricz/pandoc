@@ -68,6 +68,7 @@ module Text.Pandoc.Readers.LaTeX.Parsing
   , tokWith
   , specialChars
   , endline
+  , endlineInText
   , blankline
   , primEscape
   , bgroup
@@ -840,7 +841,8 @@ doMacros' n inp =
     addTok False args spos (Tok _ (Arg i) _) acc =
        case M.lookup i args of
             Nothing -> mzero
-            Just xs -> foldr (addTok True args spos) acc xs
+            Just xs -> foldr (addTok True args spos) acc
+                         (protectFinalNewline xs acc)
     -- see #4007
     addTok _ _ spos (Tok _ (CtrlSeq x) txt)
            acc@(Tok _ Word _ : _)
@@ -913,25 +915,28 @@ doMacros' n inp =
                      resolveTok _ t = [t]
                  let args = M.mapWithKey
                               (\i -> concatMap (resolveTok [i])) args'
-                 -- In TeX, a newline in a macro body behaves like a
-                 -- space; a single newline at the end of the body,
-                 -- followed by a newline in the source, must not be
-                 -- mistaken for a blank line (paragraph break):
-                 let newtoks' =
-                       case reverse newtoks of
-                         Tok p Newline _ : rts
-                           | not (any isNewlineTok (take 1 rts))
-                           , (Tok _ Newline _ : _) <-
-                               dropWhile (tokTypeIn [Spaces, Comment]) rest
-                           -> reverse (Tok p Spaces " " : rts)
-                         _ -> newtoks
                  -- first boolean param is true if we're tokenizing
                  -- an argument (in which case we don't want to
                  -- expand #1 etc.)
-                 let result = foldr (addTok False args spos) rest newtoks'
+                 let result = foldr (addTok False args spos) rest
+                                (protectFinalNewline newtoks rest)
                  case expansionPoint of
                    ExpandWhenUsed    -> doMacros' (n' + 1) result
                    ExpandWhenDefined -> return result
+
+-- | In TeX, a newline in a macro body, an argument or a branch of a
+-- conditional behaves like a space; a single newline at the end of
+-- these tokens, followed by another newline, must not be mistaken
+-- for a blank line (paragraph break).
+protectFinalNewline :: [Tok] -> [Tok] -> [Tok]
+protectFinalNewline toks rest =
+  case dropWhile isSpaceTok (reverse toks) of
+    Tok p Newline _ : rts
+      | not (any isNewlineTok (take 1 (dropWhile isSpaceTok rts)))
+      , (Tok _ Newline _ : _) <-
+          dropWhile (tokTypeIn [Spaces, Comment]) rest
+      -> reverse (Tok p Spaces " " : rts)
+    _ -> toks
 
 -- | Certain macros do low-level tex manipulations that can't
 -- be represented in our Macro type, so we handle them here.
@@ -1147,7 +1152,8 @@ doIf b ts = do
         primitiveConditionalNames macros
   case splitConditional conditionals ts of
     Just (ifToks, elseToks, rest) ->
-      return $ (if b then ifToks else elseToks) ++ rest
+      let toks = if b then ifToks else elseToks
+      in  return $ protectFinalNewline toks rest ++ rest
     Nothing -> Prelude.fail "Could not parse conditional"
 
 -- | Split the tokens following a conditional into the tokens
@@ -1516,6 +1522,18 @@ endline = try $ do
   newlineTok
   lookAhead anyTok
   notFollowedBy blankline
+
+-- | Like 'endline', but in the text of a paragraph: also skips any
+-- following lines that are only blank because their macros expand to
+-- nothing, since these don't end the paragraph in TeX.
+endlineInText :: PandocMonad m => LP m ()
+endlineInText = try $ newlineTok *> nextLine
+ where
+  nextLine = do
+    TokStream _ toks <- getInput -- macros have not been expanded yet
+    guard $ not $ any isNewlineTok $ take 1 $ dropWhile isSpaceTok toks
+    lookAhead anyTok
+    (blankline *> nextLine) <|> return ()
 
 blankline :: PandocMonad m => LP m ()
 blankline = try $ skipMany whitespace *> newlineTok

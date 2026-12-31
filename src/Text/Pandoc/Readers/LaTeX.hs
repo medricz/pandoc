@@ -959,7 +959,7 @@ inline = do
   case toktype of
     Comment     -> mempty <$ eatOneToken
     Spaces      -> space <$ eatOneToken
-    Newline     -> softbreak <$ endline
+    Newline     -> softbreak <$ endlineInText
     Word        -> str t <$ eatOneToken
     Symbol      ->
       case t of
