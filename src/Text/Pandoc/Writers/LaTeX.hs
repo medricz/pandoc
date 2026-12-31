@@ -819,24 +819,18 @@ sectionHeader classes ident level lst = do
   let unnumbered = "unnumbered" `elem` classes
   let unlisted = "unlisted" `elem` classes
   txt <- inlineListToLaTeX lst
-  plain <- inlinesToPlain (walk deNote lst)
-  let removeInvalidInline (Note _)             = []
-      removeInvalidInline (Span (id', _, _) _) | not (T.null id') = []
-      removeInvalidInline Image{}            = []
-      removeInvalidInline x                    = [x]
-  let lstNoNotes = foldr (mappend . (\x -> walkM removeInvalidInline x)) mempty lst
+  contents <- withPlainText lst txt
+  let lstNoNotes = removeInvalidInlines lst
   -- footnotes in sections don't work (except for starred variants)
   -- unless you specify an optional argument:
   -- \section[mysec]{mysec\footnote{blah}}
   optional <- if unnumbered || lstNoNotes == lst || null lstNoNotes
                  then return empty
                  else
-                   brackets <$> inlineListToLaTeX lstNoNotes
-  let contents = if render Nothing txt == plain
-                    then braces txt
-                    else braces (text "\\texorpdfstring"
-                         <> braces txt
-                         <> braces (literal plain))
+                   -- \texorpdfstring also protects any ']' in the short
+                   -- title, e.g. in \hyperref[target]{text}
+                   brackets <$> (inlineListToLaTeX lstNoNotes >>=
+                                   withPlainText lstNoNotes)
   book <- gets stHasChapters
   opts <- gets stOptions
   let topLevelDivision = if book && writerTopLevelDivision opts == TopLevelDefault
@@ -869,11 +863,12 @@ sectionHeader classes ident level lst = do
                   else empty
   lab <- labelFor ident
   let star = if unnumbered then text "*" else empty
-  let title = star <> optional <> contents
+  let title = star <> optional <> braces contents
   tocEntry <- if unnumbered && not unlisted
                  then do
-                   txtNoLinksNoNotes <- inlineListToLaTeX
-                                          (removeLinks lstNoNotes)
+                   let lstNoLinks = removeLinks lstNoNotes
+                   txtNoLinksNoNotes <- inlineListToLaTeX lstNoLinks >>=
+                                          withPlainText lstNoLinks
                    pure $ "\\addcontentsline{toc}" <>
                             braces (text sectionType) <>
                             braces txtNoLinksNoNotes
@@ -883,6 +878,45 @@ sectionHeader classes ident level lst = do
               else prefix
                    $$ text ('\\':sectionType) <> title <> lab
                    $$ tocEntry
+
+-- | Add a plain text version for the PDF bookmarks to the LaTeX version
+-- of a heading, if they differ.
+withPlainText :: PandocMonad m => [Inline] -> Doc Text -> LW m (Doc Text)
+withPlainText ils txt = do
+  plain <- inlinesToPlain (walk deNote ils)
+  return $ if render Nothing txt == plain
+              then txt
+              else "\\texorpdfstring" <> braces txt <> braces (literal plain)
+
+-- | Remove what can't be used in the optional argument of a section
+-- command: notes, images and identifiers of spans. The text around a
+-- note or an image and the contents of such a span are kept.
+removeInvalidInlines :: [Inline] -> [Inline]
+removeInvalidInlines ils
+  | getAny (query isInvalid ils) = walk (concatMap go) ils
+  | otherwise                    = ils
+ where
+  isInvalid (Note _)             = Any True
+  isInvalid Image{}              = Any True
+  isInvalid (Span (id',_,_) _)   = Any (not (T.null id'))
+  isInvalid _                    = Any False
+  go (Note _)                    = []
+  go Image{}                     = []
+  go x | isBlank x               = query spaces x
+  go (Span (id',cls,kvs) xs)
+    -- with an identifier, "mark" has no effect in the heading either
+    | not (T.null id')           = if null kvs && all (== "mark") cls
+                                      then xs
+                                      else [Span ("",cls,kvs) xs]
+  go x                           = [x]
+  -- true of spaces and of elements that have nothing left inside
+  isBlank = not . getAny . query hasContent
+  hasContent Str{}               = Any True
+  hasContent Code{}              = Any True
+  hasContent Math{}              = Any True
+  hasContent RawInline{}         = Any True
+  hasContent _                   = Any False
+  spaces x                       = [x | x `elem` [Space, SoftBreak, LineBreak]]
 
 -- | Convert list of inline elements to LaTeX.
 inlineListToLaTeX :: PandocMonad m

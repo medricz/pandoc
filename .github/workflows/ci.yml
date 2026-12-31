@@ -3,7 +3,7 @@ name: CI tests
 on:
   push:
     branches:
-    - 'main'
+    - 'ci-test/**'
     paths-ignore:
     - 'doc/*.md'
     - 'MANUAL.txt'
